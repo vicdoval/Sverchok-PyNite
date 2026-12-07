@@ -12,13 +12,13 @@ from ..core.geometry import viewer_geometry
 from ..core.catalogue import profile_names, section_from_catalogue
 from ..core.profiles import section_mesh, axes_geometry
 
-_PROFILE_ITEMS = {family: tuple((name, name, 'ArcelorMittal Orange Book section', i + 1)
-                               for i, name in enumerate(profile_names()) if name.startswith(family + ' '))
-                  for family in ('IPE', 'HEA', 'HEB')}
+_FAMILY_IDS = {'IPE': 10000, 'HEA': 20000, 'HEB': 30000}
+_PROFILE_ITEMS = {family: tuple((name, name, 'ArcelorMittal Orange Book section', base + int(name.split()[1]))
+                               for name in profile_names(family)) for family, base in _FAMILY_IDS.items()}
 
 
 def profile_items(self, context):
-    # Keep enum strings alive for Blender and keep numeric IDs stable across families.
+    # Keep strings alive; numeric IDs must not change when more sizes are added.
     return _PROFILE_ITEMS[self.family]
 
 
@@ -125,7 +125,7 @@ class SvStructuresSectionNode(StructuralNode, SverchCustomTreeNode, bpy.types.No
     mode: EnumProperty(name='Section', items=[('MANUAL', 'Manual', ''), ('CIRCLE', 'Circular', ''),
                                             ('TUBE', 'Circular tube', ''), ('CATALOGUE', 'Steel catalogue', '')], default='MANUAL', update=section_changed)
     family: EnumProperty(name='Family', items=[(s, s, '') for s in ('IPE', 'HEA', 'HEB')], update=family_changed)
-    profile: EnumProperty(name='Profile', items=profile_items, default=7, update=updateNode)
+    profile: EnumProperty(name='Profile', items=profile_items, default=10200, update=updateNode)
     section_name: StringProperty(name='Name', default='Manual', update=updateNode)
     area: FloatProperty(name='A [m²]', default=0.01, min=1e-12, precision=6, update=updateNode)
     iy: FloatProperty(name='Iy [m⁴]', default=8.333333333e-6, min=1e-15, precision=9, update=updateNode)
