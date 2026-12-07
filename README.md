@@ -3,9 +3,8 @@
 Structural modelling and linear 3D frame analysis for Blender and Sverchok, using
 [PyNite](https://github.com/JWock82/Pynite) as the first calculation engine.
 
-This repository continues `Sverchok-PyNite`. Its original Sverchok-Extra scaffold
-is preserved in the `legacy/sverchok-extra-2020` branch. The new implementation
-uses the Python package name `sverchok_structures` and the **Structures** node menu.
+The addon uses the Python package name `sverchok_structures` and the
+**Structures** node menu.
 
 ## First milestone: model, solve, inspect
 
@@ -183,6 +182,4 @@ Blender checks cover registration, menu membership, real linked-node execution,
 numerical outputs, disabled/manual Solve, preview, result geometry, save/reload and
 unregister/re-register. CI uploads logs, a JSON report, the example and addon zip.
 
-The old source and its authorship remain available in Git history and the legacy
-branch. New code is GPL-3.0-or-later, consistent with the existing repository's
-licence. PyNite is a separate dependency under its own licence.
+Code is GPL-3.0-or-later. PyNite is a separate dependency under its own licence.
