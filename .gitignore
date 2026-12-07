@@ -1,7 +1,7 @@
 __pycache__/
-*.swp
-*.pyc
-htmlcov/
-.coverage
-tests/*.log
-tags
+*.py[cod]
+.pytest_cache/
+.venv/
+dist/
+artifacts/
+*.blend1

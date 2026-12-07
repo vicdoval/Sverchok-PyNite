@@ -1,0 +1,87 @@
+name: Structures validation
+
+on:
+  push:
+    branches: ["feat/**", master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: structures-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  numerical:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python: ['3.11', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest -q --junitxml=artifacts/numerical.xml
+      - run: python scripts/package.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: numerical-python-${{ matrix.python }}
+          path: artifacts/numerical.xml
+      - uses: actions/upload-artifact@v4
+        if: matrix.python == '3.11'
+        with:
+          name: sverchok-structures-addon
+          path: dist/*.zip
+
+  blender:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BLENDER_VERSION: '4.5.10'
+      SVERCHOK_PATH: ${{ github.workspace }}/.ci-sverchok
+      STRUCTURES_DEPS: ${{ github.workspace }}/.ci-deps
+      STRUCTURES_ARTIFACTS: ${{ github.workspace }}/artifacts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: nortikin/sverchok
+          ref: 5b69166ec2971bde33b489474d6e51ea7bde10c7
+          path: .ci-sverchok
+      - uses: actions/cache@v4
+        id: blender-cache
+        with:
+          path: .ci-blender
+          key: blender-linux-4.5.10
+      - name: Download Blender
+        if: steps.blender-cache.outputs.cache-hit != 'true'
+        run: |
+          curl --fail --location --retry 3 "https://download.blender.org/release/Blender4.5/blender-${BLENDER_VERSION}-linux-x64.tar.xz" -o blender.tar.xz
+          mkdir -p .ci-blender
+          tar -xf blender.tar.xz -C .ci-blender --strip-components=1
+          rm blender.tar.xz
+      - name: Install runtime dependencies in an isolated directory
+        run: |
+          PYTHON=$(find .ci-blender/4.5/python/bin -maxdepth 1 -name 'python3.*' -type f | head -1)
+          "$PYTHON" -m ensurepip
+          "$PYTHON" -m pip install --target "$STRUCTURES_DEPS" -r requirements.txt
+      - name: Exercise nodes, numerical outputs, menus and save/reload
+        run: |
+          mkdir -p artifacts
+          set -o pipefail
+          .ci-blender/blender -b --factory-startup --python-exit-code 1 --python scripts/blender_smoke.py 2>&1 | tee artifacts/blender.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: blender-validation-and-example
+          path: |
+            artifacts/blender.log
+            artifacts/blender_report.json
+            artifacts/steel_portal.blend
