@@ -2,7 +2,7 @@
 bl_info = {
     "name": "Sverchok Structures",
     "author": "Victor Doval and contributors",
-    "version": (0, 1, 0),
+    "version": (0, 2, 0),
     "blender": (4, 5, 0),
     "location": "Sverchok > Add > Structures",
     "description": "Structural models and linear 3D frame analysis with PyNite",

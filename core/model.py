@@ -58,10 +58,29 @@ class Section:
     Iy: float = 8.333333333333334e-6
     Iz: float = 8.333333333333334e-6
     J: float = 1.406e-5
+    shape: str = ''
+    dimensions: tuple = ()  # I: h,b,tw,tf,r; CIRCLE: d; TUBE: d,t, all metres
+    source: str = ''
+    reference_mass: float = 0.0  # catalogue value, kg/m; calculation uses density*A
 
     def __post_init__(self):
         for label in ("A", "Iy", "Iz", "J"):
             positive(getattr(self, label), label)
+        dimensions = tuple(finite(v, 'Section dimension') for v in self.dimensions)
+        object.__setattr__(self, 'dimensions', dimensions)
+        expected = {'': 0, 'I': 5, 'CIRCLE': 1, 'TUBE': 2}
+        if self.shape not in expected or len(dimensions) != expected[self.shape]:
+            raise ValueError('Invalid section shape or dimensions')
+        if any(v <= 0 for v in dimensions[:4]) or (self.shape == 'I' and dimensions[4] < 0):
+            raise ValueError('Section dimensions must be positive (root radius may be zero)')
+        if self.shape == 'I':
+            h, b, tw, tf, r = dimensions
+            if h <= 2 * tf or b <= tw or 2 * r >= h - 2 * tf or r >= (b - tw) / 2:
+                raise ValueError('Inconsistent I-section dimensions')
+        if self.shape == 'TUBE' and 2 * dimensions[1] >= dimensions[0]:
+            raise ValueError('Tube thickness must be smaller than half the diameter')
+        if finite(self.reference_mass, 'Catalogue mass') < 0:
+            raise ValueError('Catalogue mass cannot be negative')
 
     @classmethod
     def circular(cls, diameter, thickness=None):
@@ -74,7 +93,9 @@ class Section:
             inner = d - 2 * t
         inertia = pi * (d ** 4 - inner ** 4) / 64
         return cls("Circular" if thickness is None else "Circular tube",
-                   pi * (d * d - inner * inner) / 4, inertia, inertia, 2 * inertia)
+                   pi * (d * d - inner * inner) / 4, inertia, inertia, 2 * inertia,
+                   shape='CIRCLE' if thickness is None else 'TUBE',
+                   dimensions=(d,) if thickness is None else (d, t))
 
 
 @dataclass(frozen=True)
@@ -109,7 +130,7 @@ class MemberSet:
 
 
 def member_set(vertices, edges, materials=(Material(),), sections=(Section(),),
-               rotations=(0.0,), hinge_start=False, hinge_end=False, group="Members"):
+               rotations=(0.0,), hinge_start=False, hinge_end=False, group="Members", up=None):
     """One property broadcasts; otherwise require exactly one per edge."""
     vertices = tuple(vertices)
     edges = tuple(edges)
@@ -127,7 +148,12 @@ def member_set(vertices, edges, materials=(Material(),), sections=(Section(),),
             raise ValueError("Each edge must have two node indices")
         if not isinstance(mat, Material) or not isinstance(sec, Section):
             raise ValueError("Invalid material or section object")
-        members.append(Member(edge[0], edge[1], mat, sec, finite(rot, "Rotation"),
+        angle = finite(rot, "Rotation")
+        if up is not None:
+            from .frames import rotation_for_up
+            a, b = index(edge[0], len(vertices), 'Start node'), index(edge[1], len(vertices), 'End node')
+            angle += rotation_for_up(point(vertices[a]), point(vertices[b]), up)
+        members.append(Member(edge[0], edge[1], mat, sec, angle,
                               hinge_start, hinge_end, group))
     return MemberSet(vertices, tuple(members))
 
