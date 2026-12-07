@@ -35,6 +35,7 @@ sys.path.insert(0, str(addon_path))
 addon_utils.enable('sverchok', default_set=True, persistent=True)
 assert addon_utils.check('sverchok')[1], 'Sverchok registration failed'
 addon_utils.enable('sverchok_structures', default_set=True, persistent=True)
+assert addon_utils.check('sverchok_structures')[1], 'Structures registration failed'
 import sverchok_structures as addon
 from sverchok_structures.nodes import CLASSES
 from sverchok.ui.nodeview_space_menu import get_add_node_menu
@@ -90,16 +91,62 @@ bpy.ops.node.structures_calculate(tree_name=tree.name, node_name=nodes['Solve'].
 evaluate(tree)
 assert math.isclose(nodes['Solve'].outputs['Result'].sv_get(deepcopy=False)[0][0].case().reactions[0][2], 2000)
 
-# Saving/reopening must regenerate data from the node tree, not serialized solver objects.
 out = Path(os.environ.get('STRUCTURES_ARTIFACTS', str(ROOT / 'artifacts')))
 out.mkdir(parents=True, exist_ok=True)
-portal = example.create_example()
+
+# Catalogue dropdowns and Z-up must control the real solver, not only preview.
+nodes['Solve'].automatic = True
+section.mode = 'CATALOGUE'
+section.family = 'HEB'
+section.profile = 'HEB 240'
+nodes['Frame members'].orientation = 'Z_UP'
+evaluate(tree)
+catalogue_section = section.outputs['Section'].sv_get(deepcopy=False)[0][0]
+assert catalogue_section.name == 'HEB 240'
+catalogue_result = nodes['Solve'].outputs['Result'].sv_get(deepcopy=False)[0][0]
+catalogue_expected = -2000 * 3**3 / (3 * nodes['Steel'].young * catalogue_section.Iz)
+assert math.isclose(catalogue_result.case().translations[1][2], catalogue_expected, rel_tol=2e-6)
+assert section.outputs['Source'].sv_get()[0][0].endswith('/node/16')
+
+# Simulate a v0.1 interface and verify append-only migration preserves its links.
+tree.sv_process = False
+section.mode = 'MANUAL'
+nodes['Frame members'].orientation = 'PYNITE'
+for socket in list(section.outputs)[1:]:
+    section.outputs.remove(socket)
+section.inputs.remove(section.inputs['Profile Names'])
+for name in ['Model preview', 'Deformed and moments']:
+    for socket in list(nodes[name].outputs)[8:]:
+        nodes[name].outputs.remove(socket)
+link_count = len(tree.links)
+tree.use_fake_user = True
+tree.sv_process = True
+compatibility_name = tree.name
+tasks.cancel()
+bpy.ops.wm.save_as_mainfile(filepath=str(out / 'compatibility_v0_1.blend'))
+tasks.cancel()
+bpy.ops.wm.open_mainfile(filepath=str(out / 'compatibility_v0_1.blend'))
+tree = bpy.data.node_groups[compatibility_name]
+evaluate(tree)
+assert len(tree.links) == link_count
+assert tree.nodes['Section properties'].outputs[0].name == 'Section'
+assert 'Source' in tree.nodes['Section properties'].outputs
+assert 'Section Faces' in tree.nodes['Model preview'].outputs
+assert not tree.nodes['Solve'].error
+
+# Saving/reopening must regenerate data and retain catalogue enum identifiers.
+portal = example.create_catalogue_example()
+portal.nodes['Section properties'].family = 'HEB'
+portal.nodes['Section properties'].profile = 'HEB 240'
 evaluate(portal)
 for n in portal.nodes:
     if n.bl_idname.startswith('SvStructures'):
         assert not n.error, f'{n.name}: {n.error}'
 portal_result = portal.nodes['Solve'].outputs['Result'].sv_get(deepcopy=False)[0][0]
 assert math.isclose(sum(row[2] for row in portal_result.case().reactions), 20000, rel_tol=1e-9)
+assert [m.section.name for m in portal_result.model.members] == ['HEB 200', 'IPE 300', 'HEB 200']
+assert portal.nodes['Model preview'].outputs['Section Faces'].sv_get()[0]
+assert len(portal.nodes['Model preview'].outputs['Local Axes Edges'].sv_get()[0]) == 9
 for old in list(bpy.data.node_groups):
     if old != portal:
         bpy.data.node_groups.remove(old)
@@ -112,11 +159,14 @@ bpy.ops.wm.open_mainfile(filepath=str(blend))
 portal = bpy.data.node_groups[portal_name]
 evaluate(portal)
 assert not portal.nodes['Solve'].error
+assert portal.nodes['Section properties'].profile == 'HEB 240'
+assert portal.nodes['Section properties'].family == 'HEB'
 assert portal.nodes['Solve'].outputs['Result'].sv_get(deepcopy=False)[0][0].cases
 report = {'blender': bpy.app.version_string, 'engine': portal_result.engine_version,
           'nodes_registered': len(CLASSES), 'cantilever_tip_m': float(result.case().translations[1][2]),
           'cantilever_expected_m': expected, 'portal_vertical_reaction_N': 20000,
-          'save_reload': 'passed'}
+          'save_reload': 'passed', 'socket_migration_v0_1': 'passed',
+          'catalogue_profiles': 66, 'z_up_catalogue_tip_m': float(catalogue_result.case().translations[1][2])}
 (out / 'blender_report.json').write_text(json.dumps(report, indent=2))
 for t in list(bpy.data.node_groups):
     bpy.data.node_groups.remove(t)

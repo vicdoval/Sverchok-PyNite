@@ -9,6 +9,28 @@ from ..core.model import (Material, Section, MemberSet, Support, Load, Combinati
                           member_set, assemble)
 from ..core.solver import Result, FORCES, solve
 from ..core.geometry import viewer_geometry
+from ..core.catalogue import profile_names, section_from_catalogue
+from ..core.profiles import section_mesh, axes_geometry
+
+_PROFILE_ITEMS = {family: tuple((name, name, 'ArcelorMittal Orange Book section', i + 1)
+                               for i, name in enumerate(profile_names()) if name.startswith(family + ' '))
+                  for family in ('IPE', 'HEA', 'HEB')}
+
+
+def profile_items(self, context):
+    # Keep enum strings alive for Blender and keep numeric IDs stable across families.
+    return _PROFILE_ITEMS[self.family]
+
+
+def section_changed(self, context):
+    if self.outputs:
+        self.refresh_sockets()
+    updateNode(self, context)
+
+
+def family_changed(self, context):
+    self.profile = self.family + ' 200'
+    section_changed(self, context)
 
 
 def collect(data, cls):
@@ -97,11 +119,13 @@ class SvStructuresMaterialNode(StructuralNode, SverchCustomTreeNode, bpy.types.N
 
 
 class SvStructuresSectionNode(StructuralNode, SverchCustomTreeNode, bpy.types.Node):
-    """Cross section | Manual properties and exact circular solid or tube sections."""
+    """Cross section | IPE HEA HEB catalogue, manual properties and circular sections."""
     bl_idname = 'SvStructuresSectionNode'
     bl_label = 'Structural Section'
     mode: EnumProperty(name='Section', items=[('MANUAL', 'Manual', ''), ('CIRCLE', 'Circular', ''),
-                                            ('TUBE', 'Circular tube', '')], default='MANUAL', update=updateNode)
+                                            ('TUBE', 'Circular tube', ''), ('CATALOGUE', 'Steel catalogue', '')], default='MANUAL', update=section_changed)
+    family: EnumProperty(name='Family', items=[(s, s, '') for s in ('IPE', 'HEA', 'HEB')], update=family_changed)
+    profile: EnumProperty(name='Profile', items=profile_items, default=7, update=updateNode)
     section_name: StringProperty(name='Name', default='Manual', update=updateNode)
     area: FloatProperty(name='A [m²]', default=0.01, min=1e-12, precision=6, update=updateNode)
     iy: FloatProperty(name='Iy [m⁴]', default=8.333333333e-6, min=1e-15, precision=9, update=updateNode)
@@ -115,21 +139,51 @@ class SvStructuresSectionNode(StructuralNode, SverchCustomTreeNode, bpy.types.No
                            ('Diameter', 'diameter'), ('Thickness', 'thickness')]:
             self.inputs.new('SvStringsSocket', name).prop_name = prop
         self.outputs.new('SvStringsSocket', 'Section')
+        self.refresh_sockets()
+
+    def refresh_sockets(self):
+        changed = False
+        if 'Profile Names' not in self.inputs:
+            self.inputs.new('SvStringsSocket', 'Profile Names')
+            changed = True
+        for name in ['A', 'Iy', 'Iz', 'J', 'Dimensions', 'Source', 'Info']:
+            if name not in self.outputs:
+                self.outputs.new('SvStringsSocket', name)
+                changed = True
+        active = {'MANUAL': {'A', 'Iy', 'Iz', 'J'}, 'CIRCLE': {'Diameter'},
+                  'TUBE': {'Diameter', 'Thickness'}, 'CATALOGUE': {'Profile Names'}}[self.mode]
+        for socket in self.inputs:
+            socket.hide = socket.name not in active
+        return changed
 
     def draw_buttons(self, context, layout):
         layout.prop(self, 'mode', text='')
-        layout.prop(self, 'section_name')
+        if self.mode == 'CATALOGUE':
+            layout.prop(self, 'family', text='')
+            layout.prop(self, 'profile', text='')
+        elif self.mode == 'MANUAL':
+            layout.prop(self, 'section_name')
 
     def calculate(self):
-        fields = [('A', 'area'), ('Iy', 'iy'), ('Iz', 'iz'), ('J', 'torsion')] if self.mode == 'MANUAL' else [('Diameter', 'diameter')]
-        if self.mode == 'TUBE':
-            fields.append(('Thickness', 'thickness'))
-        arrays = [values(self, name, [getattr(self, prop)]) for name, prop in fields]
-        count = max(map(len, arrays))
-        arrays = [broadcast(a, count, label) for a, (label, _) in zip(arrays, fields)]
-        sections = [Section(self.section_name, *row) if self.mode == 'MANUAL' else Section.circular(*row)
-                    for row in zip(*arrays)]
+        self.refresh_sockets()
+        if self.mode == 'CATALOGUE':
+            sections = [section_from_catalogue(name) for name in values(self, 'Profile Names', [self.profile])]
+        else:
+            fields = [('A', 'area'), ('Iy', 'iy'), ('Iz', 'iz'), ('J', 'torsion')] if self.mode == 'MANUAL' else [('Diameter', 'diameter')]
+            if self.mode == 'TUBE':
+                fields.append(('Thickness', 'thickness'))
+            arrays = [values(self, name, [getattr(self, prop)]) for name, prop in fields]
+            count = max(map(len, arrays))
+            arrays = [broadcast(a, count, label) for a, (label, _) in zip(arrays, fields)]
+            sections = [Section(self.section_name, *row) if self.mode == 'MANUAL' else Section.circular(*row)
+                        for row in zip(*arrays)]
         output(self, 'Section', [sections])
+        for name in ['A', 'Iy', 'Iz', 'J']:
+            output(self, name, [[getattr(s, name) for s in sections]])
+        output(self, 'Dimensions', [[list(s.dimensions) for s in sections]])
+        output(self, 'Source', [[s.source for s in sections]])
+        output(self, 'Info', [[f'{s.name}: local y = section depth; catalogue mass {s.reference_mass:g} kg/m'
+                                if s.source else f'{s.name}: SI units' for s in sections]])
 
 
 class SvStructuresMembersNode(StructuralNode, SverchCustomTreeNode, bpy.types.Node):
@@ -138,6 +192,8 @@ class SvStructuresMembersNode(StructuralNode, SverchCustomTreeNode, bpy.types.No
     bl_label = 'Structural Members'
     group: StringProperty(name='Group', default='Members', update=updateNode)
     rotation: FloatProperty(name='Rotation [deg]', default=0, update=updateNode)
+    orientation: EnumProperty(name='Section depth reference', items=[('PYNITE', 'PyNite default', 'Existing local-axis convention'),
+                            ('Z_UP', 'Z up', 'Depth toward global Z; vertical members fall back to global X')], default='PYNITE', update=updateNode)
     hinge_start: BoolProperty(name='Hinge start', default=False, update=updateNode)
     hinge_end: BoolProperty(name='Hinge end', default=False, update=updateNode)
 
@@ -150,6 +206,7 @@ class SvStructuresMembersNode(StructuralNode, SverchCustomTreeNode, bpy.types.No
 
     def draw_buttons(self, context, layout):
         layout.prop(self, 'group')
+        layout.prop(self, 'orientation', text='')
         layout.prop(self, 'hinge_start')
         layout.prop(self, 'hinge_end')
 
@@ -164,7 +221,8 @@ class SvStructuresMembersNode(StructuralNode, SverchCustomTreeNode, bpy.types.No
         secs = objects(self, 'Section', Section) or [Section()]
         rots = values(self, 'Rotation', [self.rotation])
         output(self, 'Members', [[member_set(v, e, mats, secs, rots, self.hinge_start,
-                                             self.hinge_end, self.group) for v, e in zip(verts, edges)]])
+                                             self.hinge_end, self.group, up=(0, 0, 1) if self.orientation == 'Z_UP' else None)
+                                   for v, e in zip(verts, edges)]])
 
 
 class SvStructuresSupportsNode(StructuralNode, SverchCustomTreeNode, bpy.types.Node):
@@ -413,7 +471,9 @@ def draw_lines(data):
         gpu.state.blend_set('ALPHA')
         shader = gpu.shader.from_builtin('UNIFORM_COLOR')
         colors = {'Original': (0.55, 0.65, 0.75, 1), 'Deformed': (0.15, 0.9, 0.4, 1),
-                  'Diagram': (1, 0.45, 0.12, 1), 'Symbols': (0.8, 0.25, 0.8, 1)}
+                  'Diagram': (1, 0.45, 0.12, 1), 'Symbols': (0.8, 0.25, 0.8, 1),
+                  'Profiles': (0.65, 0.8, 0.95, 1), 'AxisX': (1, .2, .15, 1),
+                  'AxisY': (.2, 1, .2, 1), 'AxisZ': (.2, .45, 1, 1)}
         for item in data:
             for name, (vertices, edges) in item.items():
                 if not edges:
@@ -435,12 +495,27 @@ class SvStructuresViewerNode(StructuralNode, SverchCustomTreeNode, bpy.types.Nod
     deformation: FloatProperty(name='Deformation scale', default=1, update=updateNode)
     diagram: EnumProperty(name='Diagram', items=[('NONE', 'None', '')] + [(s, s, '') for s in FORCES], update=updateNode)
     diagram_scale: FloatProperty(name='Diagram scale [m/unit]', default=0.001, update=updateNode)
+    profiles: BoolProperty(name='Show section profiles', default=False, update=updateNode)
+    profile_scale: FloatProperty(name='Section display scale', default=1, min=.001, update=updateNode)
+    local_axes: BoolProperty(name='Show local axes', default=False, update=updateNode)
+    axes_scale: FloatProperty(name='Axes length [m]', default=.25, min=.001, update=updateNode)
 
     def sv_init(self, context):
         self.inputs.new('SvStringsSocket', 'Model or Result')
         for name in ['Original', 'Deformed', 'Diagram', 'Symbols']:
             self.outputs.new('SvVerticesSocket', name + ' Vertices')
             self.outputs.new('SvStringsSocket', name + ' Edges')
+        self.ensure_sockets()
+
+    def ensure_sockets(self):
+        changed = False
+        for name, kind in [('Section Vertices', 'SvVerticesSocket'), ('Section Edges', 'SvStringsSocket'),
+                           ('Section Faces', 'SvStringsSocket'), ('Local Axes Vertices', 'SvVerticesSocket'),
+                           ('Local Axes Edges', 'SvStringsSocket'), ('Info', 'SvStringsSocket')]:
+            if name not in self.outputs:
+                self.outputs.new(kind, name)
+                changed = True
+        return changed
 
     def draw_buttons(self, context, layout):
         layout.prop(self, 'visible')
@@ -449,6 +524,12 @@ class SvStructuresViewerNode(StructuralNode, SverchCustomTreeNode, bpy.types.Nod
         layout.prop(self, 'diagram')
         if self.diagram != 'NONE':
             layout.prop(self, 'diagram_scale')
+        layout.prop(self, 'profiles')
+        if self.profiles:
+            layout.prop(self, 'profile_scale')
+        layout.prop(self, 'local_axes')
+        if self.local_axes:
+            layout.prop(self, 'axes_scale')
 
     def sv_free(self):
         clear_handler(self)
@@ -462,12 +543,34 @@ class SvStructuresViewerNode(StructuralNode, SverchCustomTreeNode, bpy.types.Nod
 
     def calculate(self):
         clear_handler(self)
+        _viewer_geometries.pop(self.as_pointer(), None)
+        self.ensure_sockets()
         data = collect(self.inputs['Model or Result'].sv_get(default=[], deepcopy=False), (Model, Result))
         geometries = [viewer_geometry(v, self.case_name, self.deformation, self.diagram, self.diagram_scale) for v in data]
-        _viewer_geometries[self.as_pointer()] = geometries
         for name in ['Original', 'Deformed', 'Diagram', 'Symbols']:
             output(self, name + ' Vertices', [list(g[name][0]) for g in geometries])
             output(self, name + ' Edges', [list(g[name][1]) for g in geometries])
+        meshes = [section_mesh(v, self.profile_scale) for v in data] if self.profiles else []
+        for name, attr in [('Section Vertices', 'vertices'), ('Section Edges', 'edges'), ('Section Faces', 'faces')]:
+            output(self, name, [list(getattr(m, attr)) for m in meshes])
+        for geometry, mesh in zip(geometries, meshes):
+            geometry['Profiles'] = (mesh.vertices, mesh.edges)
+        axes = [axes_geometry(v, self.axes_scale) for v in data] if self.local_axes else []
+        axis_vertices, axis_edges = [], []
+        for geometry, axis_data in zip(geometries, axes):
+            geometry.update(axis_data)
+            vertices, edges = [], []
+            for points, links in axis_data.values():
+                offset = len(vertices)
+                vertices.extend(points)
+                edges.extend((a + offset, b + offset) for a, b in links)
+            axis_vertices.append(vertices)
+            axis_edges.append(edges)
+        output(self, 'Local Axes Vertices', axis_vertices)
+        output(self, 'Local Axes Edges', axis_edges)
+        output(self, 'Info', [[f'No profile geometry for manual-section members: {m.missing}'
+                               if m.missing else 'Original section geometry; deformed centre line is separate' for m in meshes]])
+        _viewer_geometries[self.as_pointer()] = geometries
         self.show_viewport(self.id_data.sv_show)
         for screen in bpy.data.screens:
             for area in screen.areas:
@@ -482,6 +585,28 @@ CLASSES = (SvStructuresMaterialNode, SvStructuresSectionNode, SvStructuresMember
 _menu = None
 
 
+@persistent
+def migrate_sockets(_):
+    # Append only: existing socket indices and links from v0.1 are retained.
+    for tree in bpy.data.node_groups:
+        if tree.bl_idname != 'SverchCustomTreeType':
+            continue
+        changed = False
+        for node in tree.nodes:
+            if node.bl_idname == 'SvStructuresSectionNode':
+                changed = node.refresh_sockets() or changed
+            elif node.bl_idname == 'SvStructuresViewerNode':
+                changed = node.ensure_sockets() or changed
+        if changed:
+            tree.force_update()
+
+
+def migrate_after_enable():
+    # Blender restricts bpy.data during addon registration; defer existing trees.
+    migrate_sockets(None)
+    return None
+
+
 def register():
     global _menu
     bpy.utils.register_class(STRUCTURES_OT_calculate)
@@ -494,6 +619,9 @@ def register():
     _menu.register()
     if reset_runtime not in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.append(reset_runtime)
+    if migrate_sockets not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(migrate_sockets)
+    bpy.app.timers.register(migrate_after_enable, first_interval=0.0)
 
 
 def unregister():
@@ -501,6 +629,10 @@ def unregister():
     reset_runtime(None)
     if reset_runtime in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(reset_runtime)
+    if migrate_sockets in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(migrate_sockets)
+    if bpy.app.timers.is_registered(migrate_after_enable):
+        bpy.app.timers.unregister(migrate_after_enable)
     if _menu:
         from sverchok.ui.nodeview_space_menu import get_add_node_menu
         if _menu.is_registered:

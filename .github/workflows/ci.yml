@@ -77,6 +77,10 @@ jobs:
           mkdir -p artifacts
           set -o pipefail
           .ci-blender/blender -b --factory-startup --python-exit-code 1 --python scripts/blender_smoke.py 2>&1 | tee artifacts/blender.log
+      - name: Render actual profile meshes for visual review
+        run: |
+          set -o pipefail
+          .ci-blender/blender -b -t 2 --factory-startup --python-exit-code 1 --python scripts/render_profiles.py 2>&1 | tee artifacts/profile_render.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -85,3 +89,6 @@ jobs:
             artifacts/blender.log
             artifacts/blender_report.json
             artifacts/steel_portal.blend
+            artifacts/steel_profiles.blend
+            artifacts/steel_profiles.png
+            artifacts/profile_render.log
